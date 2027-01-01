@@ -223,7 +223,7 @@ summary{cursor:pointer;font-weight:600}.hp{margin:8px 0 0;padding-left:20px;colo
 </div></template>
 <script>const API=(typeof window!=='undefined'&&window.PF_API)||''; // set in config.js for the GitHub copy
 let PA=null;try{PA=JSON.parse(localStorage.getItem('pf_acct')||'null')}catch(e){}
-let paS='',paT,paB=0,paQ=0,pam='up';
+let paS='',paT,paB=0,paQ=0,pam='up',paResetEmail='',paResetRequested=false;
 const pfOn=()=>!!API&&!window.claude&&/^https:\/\/script\.google\.com\//.test(API);
 
 const KEY='vv_finance_tracker_v1',Y0=new Date().getFullYear();
@@ -745,9 +745,32 @@ async function paSetUsername(){
     PA.username=j.username;paSave();render();paMsg('Username saved.');
   }catch(e){paMsg(e.message||String(e))}
 }
-const authForm=m=>`<div class="fg">${m==='up'?`<label class="full"><span>Access Code</span><input id="a_c" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><label class="full"><span>Your Name</span><input id="a_n" autocomplete="name"></label><label class="full"><span>Username (3–20 letters, numbers, or underscores)</span><input id="a_u" autocomplete="username" autocapitalize="off" spellcheck="false"></label>`:''}<label class="full"><span>${m==='up'?'Email':'Email or Username'}</span><input id="a_e" type="text" placeholder="${m==='up'?'Email address':'Email address or username'}" autocomplete="${m==='up'?'email':'username'}" autocapitalize="off" spellcheck="false"></label><label class="full"><span>Password</span><input id="a_p" type="password" autocomplete="${m==='up'?'new-password':'current-password'}"></label></div><button class="btn" id="a_go" style="width:100%;margin-top:12px">${m==='up'?'Create Account':'Sign In'}</button>`;
-function authDraw(){$('#aseg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===pam));$('#aform').innerHTML=authForm(pam);$('#amsg').textContent='';$('#anote').textContent=pam==='up'?'You need an access code from the owner. Choose a username with 3–20 letters, numbers, or underscores. Your password also locks your data, so if you forget it the data can’t be recovered.':'Sign in with the email address or username on your account. Forgot your password? Ask the owner to remove your account, then sign up again with a new code. Your old data can’t be recovered.'}
+const authForm=m=>{
+  if(m==='forgot')return`<div class="fg"><label class="full"><span>Email on your account</span><input id="a_reset_email" type="email" placeholder="Email address" autocomplete="email" autocapitalize="off" spellcheck="false" value="${E(paResetEmail)}"></label></div>${paResetRequested?`<div class="fg"><label class="full"><span>Reset code from your email</span><input id="a_reset_code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"></label><label class="full"><span>New password</span><input id="a_reset_password" type="password" autocomplete="new-password"></label><label class="full"><span>Username (optional; keeps username sign-in working)</span><input id="a_reset_username" autocomplete="username" autocapitalize="off" spellcheck="false"></label></div><button class="btn" id="a_reset_submit" style="width:100%;margin-top:12px">Reset Password</button>`:''}<button class="btn ${paResetRequested?'ghost':''}" id="a_reset_request" style="width:100%;margin-top:12px">${paResetRequested?'Send Another Code':'Send Reset Code'}</button><button class="btn ghost" id="a_back_signin" style="width:100%;margin-top:8px">Back to Sign In</button>`;
+  return`<div class="fg">${m==='up'?`<label class="full"><span>Access Code</span><input id="a_c" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><label class="full"><span>Your Name</span><input id="a_n" autocomplete="name"></label><label class="full"><span>Username (3–20 letters, numbers, or underscores)</span><input id="a_u" autocomplete="username" autocapitalize="off" spellcheck="false"></label>`:''}<label class="full"><span>${m==='up'?'Email':'Email or Username'}</span><input id="a_e" type="text" placeholder="${m==='up'?'Email address':'Email address or username'}" autocomplete="${m==='up'?'email':'username'}" autocapitalize="off" spellcheck="false"></label><label class="full"><span>Password</span><input id="a_p" type="password" autocomplete="${m==='up'?'new-password':'current-password'}"></label></div><button class="btn" id="a_go" style="width:100%;margin-top:12px">${m==='up'?'Create Account':'Sign In'}</button>${m==='in'?'<button class="btn ghost" id="a_forgot" style="width:100%;margin-top:8px">Forgot password?</button>':''}`;
+};
+function authDraw(){$('#aseg').hidden=pam==='forgot';$('#aseg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.m===pam));$('#aform').innerHTML=authForm(pam);$('#amsg').textContent='';$('#anote').textContent=pam==='up'?'You need an access code from the owner. Choose a username with 3–20 letters, numbers, or underscores. You can reset a forgotten password using your email, but the encrypted cloud backup will be erased. Data on this device is kept.':pam==='forgot'?'We’ll email a reset code if the account exists. Resetting permanently deletes its encrypted cloud backup; data saved on this device is kept.':'Sign in with your email or username. Forgot your password? Reset it using your account email. Resetting deletes the encrypted cloud backup; data saved on this device is kept.'}
 function authShow(m){if(m)pam=m;$('#auth').hidden=false;authDraw()}
+async function paResetRequest(){
+  const m=$('#amsg'),g=$('#a_reset_request'),email=($('#a_reset_email').value||'').trim().toLowerCase();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return m.textContent='Enter a valid email address.';
+  paResetEmail=email;g.disabled=true;m.textContent='Sending reset code…';
+  try{await paCall('requestPasswordReset',{email},{email,auth:''});paResetRequested=true;authDraw();$('#amsg').textContent='If that account exists, a reset code was sent. Check your email.'}
+  catch(e){g.disabled=false;m.textContent=e.message||String(e)}
+}
+async function paResetPassword(){
+  const m=$('#amsg'),g=$('#a_reset_submit'),email=($('#a_reset_email').value||'').trim().toLowerCase(),code=($('#a_reset_code').value||'').trim().toUpperCase(),pw=$('#a_reset_password').value||'',username=($('#a_reset_username').value||'').trim();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return m.textContent='Enter a valid email address.';
+  if(!code)return m.textContent='Enter the reset code from your email.';
+  if(pw.length<6)return m.textContent='Use a password with at least 6 characters.';
+  if(username&&!/^[a-zA-Z0-9_]{3,20}$/.test(username))return m.textContent='Username must be 3–20 letters, numbers, or underscores.';
+  g.disabled=true;m.textContent='Resetting password…';
+  try{
+    const emailKeys=await paKeys(email,pw),usernameKeys=username?await paKeys(username,pw):null;
+    const j=await paCall('resetPassword',{email,resetCode:code,auth:emailKeys.auth,username,usernameAuth:usernameKeys?usernameKeys.auth:''},{email,auth:emailKeys.auth});
+    PA={email:j.email,name:j.name||'',username:j.username||'',auth:emailKeys.auth,enc:emailKeys.enc,had:false};paSave();paResetRequested=false;paResetEmail='';$('#auth').hidden=true;render();paInit();
+  }catch(e){g.disabled=false;m.textContent=e.message||String(e)}
+}
 async function authGo(){
   const m=$('#amsg'),g=$('#a_go'),id=($('#a_e').value||'').trim().toLowerCase(),em=pam==='up'?id:'',pw=$('#a_p').value||'';
   if(!id)return m.textContent=pam==='up'?'Enter your email.':'Enter your email or username.';
@@ -765,8 +788,12 @@ async function authGo(){
   catch(e){m.textContent=/fetch|network/i.test(String(e.message||e))?'Could not reach the server. Check your internet.':(e.message||String(e))}
   g.disabled=false}
 document.addEventListener('click',e=>{const t=e.target,i=t.id;
-  if(t.closest&&t.closest('#aseg')&&t.dataset&&t.dataset.m){pam=t.dataset.m;authDraw();return}
-  if(i==='a_go')authGo();
+  if(t.closest&&t.closest('#aseg')&&t.dataset&&t.dataset.m){pam=t.dataset.m;paResetRequested=false;authDraw();return}
+  if(i==='a_forgot'){pam='forgot';paResetEmail=($('#a_e').value||'').trim();paResetRequested=false;authDraw()}
+  else if(i==='a_back_signin'){pam='in';paResetRequested=false;authDraw()}
+  else if(i==='a_reset_request')paResetRequest();
+  else if(i==='a_reset_submit')paResetPassword();
+  else if(i==='a_go')authGo();
   else if(i==='pau')paSetUsername();
   else if(i==='pab')paPush();
   else if(i==='par'){if(!t.dataset.s){t.dataset.s=1;t.textContent='Tap Again to Replace This Device’s Data';return}paRestore()}

@@ -65,8 +65,63 @@ function onEdit(e){
 function hash(a){return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,SALT+a));}
 function count(k){return +(CacheService.getScriptCache().get(k)||0);}
 function bump(k,sec){CacheService.getScriptCache().put(k,String(count(k)+1),sec);}
+function resetKey(email){return 'reset_'+hash(email).replace(/[^A-Za-z0-9]/g,'');}
+function requestPasswordReset(email){
+  email=String(email||'').trim().toLowerCase();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return {ok:false,error:'Enter a valid email address.'};
+  var cache=CacheService.getScriptCache(),key=resetKey(email);
+  if(cache.get('reset_wait_'+key))return {ok:true};
+  cache.put('reset_wait_'+key,'1',60);
+  bump('reset_requests_'+key,3600);
+  if(count('reset_requests_'+key)>3)return {ok:true};
+  var us=sh('Users',UH),rows=us.getDataRange().getValues(),u=null;
+  for(var i=1;i<rows.length;i++){
+    if(String(rows[i][2]).trim().toLowerCase()===email){u=rows[i];break;}
+  }
+  if(!u||String(u[3])!=='Active')return {ok:true};
+  var code=Utilities.getUuid().replace(/-/g,'').toUpperCase();
+  try{
+    MailApp.sendEmail({
+      to:email,
+      subject:'Pay Flow password reset code',
+      body:'Your Pay Flow password reset code is:\n\n'+code+'\n\nIt expires in 15 minutes. If you did not request this, you can ignore this email.'
+    });
+  }catch(err){
+    return {ok:false,error:'Could not send the reset email. Email delivery may need authorization in the Apps Script project.'};
+  }
+  cache.put('reset_code_'+key,hash(email+':'+code),900);
+  cache.put('reset_failures_'+key,'0',900);
+  return {ok:true};
+}
+function resetPassword(q){
+  var email=String(q.email||'').trim().toLowerCase(),code=String(q.resetCode||'').trim().toUpperCase();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!code||!q.auth)return {ok:false,error:'Enter the email, reset code, and new password.'};
+  var cache=CacheService.getScriptCache(),key=resetKey(email),saved=cache.get('reset_code_'+key),failKey='reset_failures_'+key;
+  if(!saved||count(failKey)>=5)return {ok:false,error:'That reset code is invalid or expired. Request a new code.'};
+  if(saved!==hash(email+':'+code)){
+    bump(failKey,900);
+    if(count(failKey)>=5)cache.remove('reset_code_'+key);
+    return {ok:false,error:'That reset code is invalid or expired. Request a new code.'};
+  }
+  var us=sh('Users',UH),rows=us.getDataRange().getValues(),idx=-1,i;
+  for(i=1;i<rows.length;i++){if(String(rows[i][2]).trim().toLowerCase()===email){idx=i;break;}}
+  if(idx<0||String(rows[idx][3])!=='Active')return {ok:false,error:'That reset code is invalid or expired. Request a new code.'};
+  var u=rows[idx],username=String(u[11]||''),newUsername=String(q.username||'').trim();
+  if(newUsername&&!/^[a-zA-Z0-9_]{3,20}$/.test(newUsername))return {ok:false,error:'Username must be 3–20 letters, numbers, or underscores.'};
+  if(newUsername&&newUsername.toLowerCase()!==username.toLowerCase())return {ok:false,error:'Enter the username already on this account, or leave it blank and sign in by email.'};
+  if(newUsername&&!q.usernameAuth)return {ok:false,error:'Missing username password proof.'};
+  purge(u[0]);
+  us.getRange(idx+1,6,1,3).setValues([[new Date(),0,0]]);
+  us.getRange(idx+1,11,1,3).setValues([[hash(q.auth),username,newUsername?hash(q.usernameAuth):'']]);
+  cache.remove('reset_code_'+key);
+  cache.remove(failKey);
+  cache.remove('f_'+email);
+  return {ok:true,email:email,name:String(u[1]||''),username:username};
+}
 function handle(q){
   setup();
+  if(q.action==='requestPasswordReset')return requestPasswordReset(q.email);
+  if(q.action==='resetPassword')return resetPassword(q);
   var id=String(q.email||'').trim(),em=id.toLowerCase();
   if(!id||!q.auth)return {ok:false,error:'Missing email or password.'};
   var us=sh('Users',UH),rows=us.getDataRange().getValues(),idx=-1,byUsername=false,i;
