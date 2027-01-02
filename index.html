@@ -110,6 +110,7 @@ h1{background:linear-gradient(90deg,var(--tx),var(--ac));-webkit-background-clip
 #tabs button.on{background:var(--ac);color:var(--aci);border-color:var(--ac)}
 #toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);max-width:88vw;background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:600;z-index:40;opacity:0;pointer-events:none;transition:opacity .2s;text-align:center}
 #toast.on{opacity:1}
+.ledger-collapse{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:19;box-shadow:0 6px 20px color-mix(in srgb,var(--ac) 35%,transparent)}
 .ovr{display:inline-flex;align-items:center;gap:6px;background:var(--red);color:var(--aci);border-radius:999px;padding:3px 11px;font-size:12.5px;font-weight:800;line-height:1.5}
 @keyframes pfblink{0%,100%{opacity:1}50%{opacity:.3}}
 @media (prefers-reduced-motion:no-preference){.blink{animation:pfblink 1s ease-in-out infinite}}
@@ -277,21 +278,27 @@ const bkBanner=()=>{const n=S.inc.length+S.exp.length;if(!n||S.snz===today())ret
 /*PLAN-START*/
 let nidc=0;const nid=()=>Date.now()*1000+(nidc=(nidc+1)%1000);
 function planEnd(p){const d=new Date(p.start+'T00:00');d.setDate(d.getDate()+(+p.days||15)-1);let en=iso(d);if(p.closed&&p.closedOn&&p.closedOn<en)en=p.closedOn;return en}
+const hasPlanId=x=>Object.prototype.hasOwnProperty.call(x,'planId');
+const plansForExpense=(x)=>S.plans.filter(p=>x.d>=p.start&&x.d<=planEnd(p)&&p.lines.some(l=>(l.cats||[]).includes(x.cat)));
+const legacyPlanForExpense=x=>plansForExpense(x)[0];
 function planCalc(p){
   const en=planEnd(p),T=today(),ended=T>en||!!p.closed,wait=T<p.start,L=p.lines.map(l=>({l,sp:0,cats:l.cats||[]}));let out=0;
-  S.exp.forEach(x=>{if(x.d<p.start||x.d>en)return;const m=L.find(o=>o.cats.includes(x.cat));if(m)m.sp+=x.amt;else if(spend(x))out+=x.amt});
+  S.exp.forEach(x=>{
+    if(x.d<p.start||x.d>en)return;
+    const covering=S.plans.filter(q=>q.start<=x.d&&x.d<=planEnd(q));
+    const assigned=hasPlanId(x)?covering.find(q=>String(q.id)===String(x.planId)&&q.lines.some(l=>(l.cats||[]).includes(x.cat))):legacyPlanForExpense(x);
+    if(assigned&&assigned.id===p.id){const m=L.find(o=>o.cats.includes(x.cat));if(m)m.sp+=x.amt}
+    else if(!assigned&&spend(x)&&covering[0]&&covering[0].id===p.id)out+=x.amt;
+  });
   L.forEach(o=>{o.left=o.l.amt-o.sp;o.res=(ended||o.l.done)?0:Math.max(0,o.left)});
   return{p,en,ended,wait,L,out,planned:sum(p.lines,l=>l.amt),spent:sum(L,o=>o.sp),res:sum(L,o=>o.res),unused:sum(L,o=>Math.max(0,o.left)),over:sum(L,o=>Math.max(0,-o.left)),
     dl:ended?0:Math.round((new Date(en+'T00:00')-new Date(T+'T00:00'))/864e5)+1}}
-const planInfo=()=>{const p=S.plans[S.plans.length-1];return p?planCalc(p):null};
+const planInfo=()=>{const active=S.plans.map(planCalc).filter(i=>!i.ended);return active.length?{res:sum(active,i=>i.res),plans:active}:null};
 const planSub=i=>i.ended?'Ended '+fd(i.en):i.wait?'Starts '+fd(i.p.start):fd(i.p.start)+' to '+fd(i.en)+' · '+i.dl+' day'+(i.dl===1?'':'s')+' left';
 const planHints=i=>(i.planned===0?'<div style="color:var(--org);font-size:13px;margin-top:8px">Nothing is set aside yet because this plan has no lines. Open the plan and tap Add Line.</div>':'')+(i.ended&&i.planned>0?'<div style="color:var(--org);font-size:13px;margin-top:8px">This plan has ended, so nothing is held back anymore.'+(i.unused>0?' '+P(i.unused)+' unspent went back to Remaining Money.':'')+(i.over>0?' '+P(i.over)+' over budget was taken from Remaining Money.':'')+' Tap New Plan to set money aside again.</div>':'');
 const planCard=()=>{const i=planInfo();
   if(!i)return`<div class="card" style="margin-top:12px"><b>Plan</b><div style="color:var(--mu);font-size:13px;margin:2px 0 10px">Set aside money for the next 15 days, like your food and transport. It comes out of Remaining Money right away.</div><button class="btn" onclick="openPlan()">Set Aside Money</button></div>`;
-  const pc=i.planned?Math.min(1,i.spent/i.planned):0;
-  return`<div class="card" style="margin-top:12px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap"><b>${E(i.p.name)}</b><small style="color:var(--mu)">${planSub(i)}</small></div>${i.over>0?`<div class="ovr blink" style="margin-top:10px">⚠ Over budget by ${P(i.over)}</div>`:''}${planHints(i)}
-  <div class="grid" style="margin:10px 0 8px">${K('Planned',P(i.planned))}${K('Spent',P(i.spent),'','out')}${K('Set Aside',P(i.res),'Still reserved','in')}</div><div class="tr"><i style="width:${pc*100}%"></i></div>
-  <div class="acts" style="margin-top:12px"><button class="btn" onclick="location.hash='#plan'">Open Plan</button>${i.ended?'<button class="btn ghost" onclick="openPlan()">New Plan</button>':''}</div></div>`};
+  return`<div class="card" style="margin-top:12px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap"><b>${i.plans.length} Active Plan${i.plans.length===1?'':'s'}</b><small style="color:var(--mu)">${P(i.res)} reserved</small></div>${i.plans.slice(0,2).map(p=>`<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:8px"><b>${E(p.p.name)}</b><small style="color:var(--mu)">${planSub(p)} · ${P(p.res)} set aside</small></div>`).join('')}${i.plans.length>2?`<small style="display:block;color:var(--mu);margin-top:6px">and ${i.plans.length-2} more</small>`:''}<div class="acts" style="margin-top:12px"><button class="btn" onclick="location.hash='#plan'">Open Plans</button><button class="btn ghost" onclick="openPlan()">New Plan</button></div></div>`};
 const catChips=(cs,sel)=>`<div class="chips">${cs.map(c=>`<label class="chip"><input type="checkbox" name="cat" value="${E(c)}"${sel.includes(c)?' checked':''}><span>${E(c)}</span></label>`).join('')}</div>`;
 function addDays(d,n){const x=new Date(d+'T00:00');x.setDate(x.getDate()+n);return iso(x)}
 function savePlan(o,id,cats){
@@ -299,7 +306,6 @@ function savePlan(o,id,cats){
   const nm=(o.name||'').trim()||'Budget '+fd(o.start)+' to '+fd(en);
   if(id){const p=S.plans.find(x=>x.id===id);if(p)Object.assign(p,{name:nm,start:o.start,days,income:inc});save();return}
   const prev=S.plans[S.plans.length-1];
-  if(prev&&!prev.closed){const pe=planEnd(prev),T=today();prev.closed=true;prev.closedOn=T<pe?T:pe}
   const lines=[];
   if(o.copy&&prev&&prev.lines.length)prev.lines.forEach(l=>lines.push({id:nid(),name:l.name,amt:l.amt,cats:(l.cats||[]).slice(),done:false}));
   else if(amt>0){const c=cats||[];lines.push({id:nid(),name:(o.name||'').trim()||(c.length&&c.length<=2?c.join(' and '):'Set Aside'),amt,cats:c,done:false})}
@@ -333,6 +339,7 @@ function openPlan(id){
   <label class="full"><span>Plan Name (Optional)</span><input name="name" placeholder="Food and transport" autocomplete="off"></label>
   <label class="full"><span>Amount to Set Aside (₱)</span><input name="amt" type="number" ${multi?'':'required '}min="0.01" step="0.01" inputmode="decimal" placeholder="3000" value="${tot||''}"></label>
   <div class="full"><span class="lb">Spending That Uses It</span>${catChips(S.expCats,sel)}<p style="margin:6px 0 0;color:var(--mu);font-size:12.5px">Spending in these categories is paid from this money. Anything else comes straight out of Remaining Money.</p></div>
+  <p class="full" style="margin:0;color:var(--mu);font-size:12.5px">You can keep multiple plans active. Choose one matching plan when you add an expense; only that plan’s budget is reduced.</p>
   <div class="full"><span class="lb">Start Date</span>${dp('start',today())}</div>
   <label><span>Number of Days</span><input name="days" type="number" required min="1" max="366" inputmode="numeric" value="15"></label>
   ${multi?'<label class="full" style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" name="copy" value="1" checked style="width:auto">Copy the lines from my last plan instead</label>':''}
@@ -351,21 +358,24 @@ function openTop(pid,lid){
   dlgOpen(`<form id="f"><h2>Add Amount</h2><div class="fg"><label class="full"><span>Add to ${E(l.name)} (₱)</span><input name="amt" type="number" required min="0.01" step="0.01" inputmode="decimal"></label></div><div class="acts"><button class="btn">Add</button><button type="button" class="btn ghost" data-x>Cancel</button></div></form>`,
   f=>topLine(pid,lid,+Object.fromEntries(new FormData(f)).amt),null)}
 function planView(){
-  const cur=S.plans[S.plans.length-1];
-  if(!cur)return planCard()+planHist();
-  const i=planCalc(cur),over=i.over>0,un=cur.income>0?cur.income-i.planned:null;
+  const active=S.plans.map(planCalc).filter(i=>!i.ended);
+  if(!active.length)return`${planCard()}${planHist()}`;
+  const detail=i=>{
+  const cur=i.p,over=i.over>0,un=cur.income>0?cur.income-i.planned:null;
   const lines=i.L.map(o=>{const l=o.l,pc=l.amt?Math.min(1,o.sp/l.amt):0,ov=o.left<0,col=ov?'var(--red)':pc>.8?'var(--org)':'var(--lime)';
     return`<div class="card" style="margin-top:10px${l.done?';opacity:.7':''}${ov?';border-color:var(--red)':''}"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b>${E(l.name)}${ov?' <span class="ovr blink">⚠ Over by '+P(-o.left)+'</span>':''}</b><b>${P(l.amt)}</b></div><div class="tr" style="margin:8px 0"><i style="width:${pc*100}%;background:${col}"></i></div>
     <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--mu)"><span>Spent ${P(o.sp)}</span><span class="${ov?'out':'in'}">${l.done?'Done':ov?'Over by '+P(-o.left):P(o.left)+' left'}</span></div>
     <div style="font-size:12.5px;color:var(--mu);margin-top:4px">${o.cats.length?'Tracks '+o.cats.map(E).join(', '):'Nothing tracked. It stays set aside until you tap Mark Done.'}</div>
     <div class="acts" style="flex-wrap:wrap;margin-top:10px"><button class="btn ghost" onclick="openTop(${cur.id},${l.id})">+ Amount</button><button class="btn ghost" onclick="openLine(${cur.id},${l.id})">Edit</button><button class="btn ghost" onclick="togDone(${cur.id},${l.id})">${l.done?'Undo Done':'Mark Done'}</button></div></div>`}).join('');
-  return`<div class="card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap"><b>${E(cur.name)}</b><small style="color:var(--mu)">${planSub(i)}</small></div>${i.over>0?`<div class="ovr blink" style="margin-top:10px">⚠ ${i.L.filter(o=>o.left<0).length} line${i.L.filter(o=>o.left<0).length===1?'':'s'} over budget · ${P(i.over)} over in total</div>`:''}${planHints(i)}
+  return`<div class="card" style="margin-top:12px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap"><b>${E(cur.name)}</b><small style="color:var(--mu)">${planSub(i)}</small></div>${i.over>0?`<div class="ovr blink" style="margin-top:10px">⚠ ${i.L.filter(o=>o.left<0).length} line${i.L.filter(o=>o.left<0).length===1?'':'s'} over budget · ${P(i.over)} over in total</div>`:''}${planHints(i)}
   <div class="grid" style="margin:10px 0 0">${cur.income>0?K('Salary',P(cur.income)):''}${K('Planned',P(i.planned))}${un!==null?K(un>=0?'Not Planned Yet':'Over Salary',P(Math.abs(un)),un>0?'Give every peso a job':'',un<0?'out':'warn'):''}${K('Spent',P(i.spent),'On planned lines','out')}${K('Set Aside',P(i.res),'Taken out of Remaining Money','in')}${i.ended&&i.unused>0?K('Returned',P(i.unused),'Went back to Remaining Money','in'):''}${i.over>0?K('Over Budget',P(i.over),'Taken from Remaining Money','out'):''}${i.out>0?K('Outside the Plan',P(i.out),'Comes straight out of Remaining Money','out'):''}</div>
-  <div class="acts" style="flex-wrap:wrap;margin-top:12px"><button class="btn" onclick="openLine(${cur.id})">Add Line</button><button class="btn ghost" onclick="openPlan(${cur.id})">Edit Plan</button><button class="btn ghost" onclick="openPlan()">New Plan</button></div></div>
-  ${lines||'<p class="empty">No lines yet. Tap Add Line to give your salary a job, like Bills or Food and Transport.</p>'}${planHist()}`}
+  <div class="acts" style="flex-wrap:wrap;margin-top:12px"><button class="btn" onclick="openLine(${cur.id})">Add Line</button><button class="btn ghost" onclick="openPlan(${cur.id})">Edit Plan</button></div></div>
+  ${lines||'<p class="empty">No lines yet. Tap Add Line to give your salary a job, like Bills or Food and Transport.</p>'}`};
+  return`<div class="home-section"><div><h2>Active Plans</h2><p>Each plan stays active until its end date.</p></div><button class="btn" onclick="openPlan()">New Plan</button></div><p style="color:var(--mu);font-size:12.5px;margin:0 0 10px">Choose one matching plan for each expense so other plans keep their own budgets.</p>${active.map(detail).join('')}${planHist()}`}
 function planHist(){
-  const old=S.plans.slice(0,-1).reverse();if(!old.length)return'';
-  return'<h2>Past Plans</h2>'+old.map(p=>{const c=planCalc(p);
+  const old=S.plans.map(planCalc).filter(i=>i.ended).reverse();if(!old.length)return'';
+  return'<h2>Past Plans</h2>'+old.map(c=>{
+    const p=c.p;
     return`<details class="card" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600">${E(p.name)}<small style="color:var(--mu);font-weight:400;display:block">${fd(p.start)} to ${fd(c.en)} · Planned ${P(c.planned)} · Spent ${P(c.spent)}${c.unused>0?' · Returned '+P(c.unused):''}${c.over>0?' · Over '+P(c.over):''}</small></summary>
     <div class="sc" style="margin-top:8px"><table><thead><tr><th>Line</th><th>Planned</th><th>Spent</th><th>Left</th></tr></thead><tbody>${c.L.map(o=>`<tr><td>${E(o.l.name)}</td><td>${P(o.l.amt)}</td><td>${P(o.sp)}</td><td class="${o.left<0?'out':''}">${P(o.left)}</td></tr>`).join('')||'<tr><td colspan="4">No lines</td></tr>'}</tbody><tfoot><tr><td>Total</td><td>${P(c.planned)}</td><td>${P(c.spent)}</td><td>${P(c.planned-c.spent)}</td></tr></tfoot></table></div>
     <p style="margin:8px 0 0;color:var(--mu);font-size:13px">${p.income>0?'Salary '+P(p.income)+'. ':''}${c.unused>0?'<b class="in">'+P(c.unused)+'</b> unspent went back to Remaining Money. ':''}${c.over>0?'<b class="out">'+P(c.over)+'</b> over budget was taken from Remaining Money. ':''}${c.out>0?'Spent outside the plan: '+P(c.out)+'. ':''}${p.closed?'Closed early on '+fd(p.closedOn)+'.':''}</p>
@@ -425,7 +435,6 @@ home(){
   return`${bkBanner()}${picker()}
   <div class="hero"><small>Remaining Money${res&&ln>0?' after plan and loans':res?' after plan':ln>0?' after loans':''} · ${fd(a)} to ${fd(b)}</small><b>${P(ti-tx-sv-res-ln)}</b><div><span>In ${P(ti)}</span><span>Out ${P(tx)}</span></div></div>${pi&&pi.res>0&&!res?'<p class="empty" style="padding:8px 0 0;text-align:left;font-size:13px">Your plan is not taken out here because this date range does not include today.</p>':''}${planCard()}${loanCard()}${acctHero()}${acctEdit()}
   <div class="grid">${K('Total Income',P(ti),I.length+' entries','in')}${K('Total Expenses',P(tx),X.length+' entries','out')}${K('Total Savings',P(cur),'Goal is '+pct(gp)+' complete')}${K('Net Income',P(ti-tx),ti>=tx?'Income is higher than spending':'Spending is higher than income',ti>=tx?'in':'out')}</div>
-  
   <h2>This Month</h2>
   <div class="grid">${K('Income',P(mI),'','in')}${K('Expenses',P(mX),'','out')}${K('Net Income',P(mI-mX),mI>=mX?'On track this month':'Overspending this month',mI>=mX?'in':'out')}${K('Savings Rate',pct(mI?(mI-mX)/mI:0),'Net income ÷ income')}</div>
   <h2>Income vs Expenses in ${S.year}</h2>${bars(months(S.year))}`;
@@ -472,14 +481,18 @@ settings(){
   <h2>Your Data</h2><div class="card"><p style="margin:0 0 10px;color:var(--mu)">Everything is stored in this browser on this device. Save a backup file before clearing your browser data. Last backup: ${S.lb?fd(iso(new Date(S.lb))):'never'}.</p><div class="acts" style="margin:0"><button class="btn" id="bk">Save Backup</button><label class="btn ghost" style="cursor:pointer">Restore<input type="file" accept=".json" id="rs" hidden></label><button class="btn dng" id="rm">Erase All</button></div><p id="pst" role="status" style="margin:10px 0 0;color:var(--mu)"></p></div>`;
 }};
 
-const SM={inc:0,exp:0};
+const SM={inc:0,exp:0},LF={inc:'',exp:''};
 function ledger(t){
-  const inc=t==='inc',L=S[t].slice().sort((a,b)=>b.d.localeCompare(a.d)||b.id-a.id),r=rg();
-  const tot=q=>sum(S[t].filter(x=>(q?inR(x,q):1)&&(inc||spend(x))));
+  const inc=t==='inc',all=S[t].slice().sort((a,b)=>b.d.localeCompare(a.d)||b.id-a.id),
+    cats=[...new Set([...S[t+'Cats'],...all.map(x=>x.cat).filter(Boolean)])],L=all.filter(x=>!LF[t]||x.cat===LF[t]),r=rg();
+  const tot=q=>sum(L.filter(x=>(q?inR(x,q):1)&&(inc||spend(x))));
   const li=x=>{const sv=!inc&&!spend(x),c=inc||sv?'in':x.amt>=S.alert?'warn':'out';return`<li class="e"><div><b>${E(x.src||x.cat)}</b><small>${fd(x.d)}${x.src?' · '+E(x.cat):''}${x.nw?' · '+x.nw:''}</small></div><strong class="${c}">${P(x.amt)}</strong><button class="ic" data-ed="${t}:${x.id}" aria-label="Edit entry">✎</button></li>`};
-  return`<div class="grid">${K('Today',P(tot(r['Today'])),'',inc?'in':'out')}${K('This Week',P(tot(r['This Week'])))}${K('This Month',P(tot(r['This Month'])))}${K('This Year',P(tot(r['This Year'])))}${K(inc?'Total Income':'Total Expenses',P(tot()),L.length+' entries')}${inc?'':K('Savings Deposits',P(sum(S.exp.filter(x=>!spend(x)))),'','in')}</div>
+  const more=L.length>5&&!SM[t]?`<button class="btn ghost" style="width:100%;margin:8px 0" onclick="SM.${t}=1;render()">Show All (${L.length-5} more)</button>`:'',
+    less=L.length>5&&SM[t]?`<button class="btn ghost ledger-collapse" onclick="SM.${t}=0;render()">Show Fewer</button>`:'';
+  return`<div class="grid">${K('Today',P(tot(r['Today'])),'',inc?'in':'out')}${K('This Week',P(tot(r['This Week'])))}${K('This Month',P(tot(r['This Month'])))}${K('This Year',P(tot(r['This Year'])))}${K(inc?'Total Income':'Total Expenses',P(tot()),L.length+' entries')}${inc?'':K('Savings Deposits',P(sum(L.filter(x=>!spend(x)))),'','in')}</div>
   <div style="display:flex;justify-content:space-between;align-items:center"><h2>${inc?'Income':'Expenses'}</h2><button class="btn" onclick="openForm('${t}')">Add ${inc?'Income':'Expense'}</button></div>
-  ${L.length?`<ul>${(SM[t]?L:L.slice(0,5)).map(li).join('')}</ul>${L.length>5?`<button class="btn ghost" style="width:100%;margin-top:12px" onclick="SM.${t}=!SM.${t};render()">${SM[t]?'Show Less':'Show More ('+(L.length-5)+' More)'}</button>`:''}`:`<p class="empty">No ${inc?'income':'expenses'} yet. Tap Add to record your first one.</p>`}`;
+  <div style="display:flex;align-items:end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0"><label style="min-width:180px;flex:1"><span class="lb">Filter by category</span><select onchange="LF.${t}=this.value;SM.${t}=0;render()"><option value="">All Categories</option>${cats.map(c=>`<option value="${E(c)}"${LF[t]===c?' selected':''}>${E(c)}</option>`).join('')}</select></label></div>
+  ${L.length?`<ul>${(SM[t]?L:L.slice(0,5)).map(li).join('')}</ul>${more}`:`<p class="empty">${all.length?`No ${inc?'income':'expense'} transactions in ${E(LF[t])}.`:`No ${inc?'income':'expenses'} yet. Tap Add to record your first one.`}</p>`}${less}`;
 }
 
 const TABS=[['home','Home'],['plan','Plan'],['income','Income'],['expenses','Expenses'],['loans','Loans'],['monthly','Monthly'],['analysis','Analysis'],['savings','Savings'],['settings','Settings']];
@@ -499,19 +512,25 @@ function render(){
 addEventListener('hashchange',()=>{render();scrollTo(0,0)});
 
 function openForm(t,id){
-  const inc=t==='inc',r=S[t].find(x=>x.id===id),v=r||({d:today(),cat:'',amt:'',nw:'Need',src:''});
+  const inc=t==='inc',r=S[t].find(x=>x.id===id),v=r||({d:today(),cat:'',amt:'',nw:'Need',src:'',planId:''});
   const sel=(n,arr,val)=>`<select name="${n}">${arr.map(o=>`<option${o===val?' selected':''}>${E(o)}</option>`).join('')}</select>`;
+  const planOptions=(cat,date,selected)=>`<option value="">No plan — deduct from Remaining Money</option>${plansForExpense({cat,d:date}).map(p=>`<option value="${p.id}"${String(p.id)===String(selected)?' selected':''}>${E(p.name)}</option>`).join('')}`;
   const cats=inc?S.incCats:S.expCats;
   $('#dlg').innerHTML=`<form id="f"><h2>${r?'Edit':'Add'} ${inc?'Income':'Expense'}</h2>
   ${r?'':`<div class="seg"><button type="button" class="${inc?'on':''}" data-t="inc">Income</button><button type="button" class="${inc?'':'on'}" data-t="exp">Expense</button></div>`}
   <div class="fg"><div class="full"><span class="lb">Date</span>${dp('d',v.d)}</div><label><span>Amount (₱)</span><input type="number" name="amt" required min="0" step="0.01" inputmode="decimal" value="${v.amt}"></label>
   <label><span>Category</span>${sel('cat',cats.includes(v.cat)||!v.cat?cats:[v.cat,...cats],v.cat||cats[0])}</label>
-  ${inc?`<label><span>Income Source</span><input name="src" value="${E(v.src)}"></label>`:`<label><span>Need or Want</span>${sel('nw',['Need','Want'],v.nw)}</label>`}
+  ${inc?`<label><span>Income Source</span><input name="src" value="${E(v.src)}"></label>`:`<label class="full"><span>Count this expense against</span><select name="planId">${planOptions(v.cat||cats[0],v.d,hasPlanId(v)?v.planId:legacyPlanForExpense(v)?.id||'')}</select><p style="margin:6px 0 0;color:var(--mu);font-size:12.5px">Choose one matching plan. This expense will not reduce other plans with the same category.</p></label><label><span>Need or Want</span>${sel('nw',['Need','Want'],v.nw)}</label>`}
   
   </div>
   <div class="acts"><button class="btn">Save ${inc?'Income':'Expense'}</button><button type="button" class="btn ghost" data-x>Cancel</button>${r?'<button type="button" class="btn dng" data-del>Delete</button>':''}</div></form>`;
   const f=$('#f');
+  if(!inc){
+    const updatePlans=()=>{const s=f.elements.planId,selected=s.value;s.innerHTML=planOptions(f.elements.cat.value,f.elements.d.value,selected);if(![...s.options].some(o=>o.value===selected))s.value=''};
+    f.elements.cat.addEventListener('change',updatePlans);f.elements.d.addEventListener('change',updatePlans);
+  }
   f.onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(f));o.amt=+o.amt;o.id=r?r.id:Date.now();if(r&&r.pay)o.pay=r.pay;
+    if(!inc)o.planId=o.planId||'';
     if(r)S[t][S[t].indexOf(r)]=o;else S[t].push(o);save();$('#dlg').close();render()};
   f.onclick=e=>{const b=e.target.closest('button');if(!b)return;
     if(b.dataset.t&&!r)openForm(b.dataset.t);
